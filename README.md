@@ -209,22 +209,35 @@ The short version: your `chassis.opcontrol_*` settings move into the slot,
 already in the replacement.
 
 ```cpp
+// Near the top of main.cpp, with your other globals.  EnginePause() hands the
+// display back to this screen so an LLEMU-based library can draw on it.
+static lv_obj_t* llemu_screen = nullptr;
+
 void initialize() {
   pros::lcd::initialize();  // required to start LVGL - do not remove, it data aborts
-  // lv_obj_clean() below replaces pros::lcd::shutdown().  lcd_initialize() builds
-  // 8 objects; lcd_shutdown() deletes exactly one and leaks the other seven.
 
-  // Spinner — drawn on the screen LVGL already owns.
-  // Do NOT do lv_obj_create(nullptr) + lv_obj_remove_style_all() + lv_scr_load()
-  // here: remove_style_all() strips the screen's width and height along with
-  // everything else, so that screen never covers the panel.  PROS's loading bar
-  // stays visible underneath it and only the spinner's own pixels paint on top.
-  // lv_scr_act() is already display-sized, so styling it directly works.
-  lv_obj_clean(lv_scr_act());
-  lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(UI_DARK_BG), 0);
-  lv_obj_set_style_bg_opa(lv_scr_act(),   LV_OPA_COVER,             0);
+  // Leave LLEMU's objects alone.  pros::lcd::initialize() builds 8 of them on
+  // the screen that is active right now.  Do NOT lv_obj_clean(lv_scr_act())
+  // here: that frees all 8 while LLEMU goes on holding pointers to them, and
+  // the next thing to call pros::lcd::set_text() writes into freed memory and
+  // data aborts.  Nothing rebuilds them either - lcd_initialize() returns early
+  // because LLEMU still believes it is initialised.
+  llemu_screen = lv_scr_act();   // keep a handle; see EnginePause() below
 
-  lv_obj_t* spinner = lv_spinner_create(lv_scr_act(), 1200, 75);
+  // The spinner goes on a screen of our own instead.
+  // remove_style_all() strips width and height along with every other style
+  // property, so set them back explicitly - a screen with no size does not
+  // cover the panel, and PROS's loading bar shows through underneath it.
+  lv_obj_t* boot = lv_obj_create(nullptr);
+  lv_obj_remove_style_all(boot);
+  lv_obj_set_size(boot, LV_HOR_RES, LV_VER_RES);
+  lv_obj_set_pos(boot, 0, 0);
+  lv_obj_set_style_bg_color(boot, lv_color_hex(UI_DARK_BG), 0);
+  lv_obj_set_style_bg_opa(boot,   LV_OPA_COVER,             0);
+  lv_obj_clear_flag(boot, LV_OBJ_FLAG_SCROLLABLE);
+  lv_scr_load(boot);
+
+  lv_obj_t* spinner = lv_spinner_create(boot, 1200, 75);
   lv_obj_set_size(spinner, 100, 100);
   lv_obj_center(spinner);
   lv_obj_set_style_arc_color(spinner, lv_color_hex(UI_GOLD),   LV_PART_INDICATOR);
@@ -286,7 +299,9 @@ Two consequences worth knowing:
     chassis.pid_tuner_toggle();
   ```
 
-  The driver-mode combo is **UP + X**. So arming driver mode also toggles the PID tuner, every time. That is fatal, not merely untidy: `pid_tuner_toggle()` calls `pros::lcd::shutdown()` and builds its own LLEMU display over the engine's screens, while the engine's background tasks are still writing labels onto them. The result is a **deterministic data abort the first time you arm driver mode**.
+  The driver-mode combo is **UP + X**, so arming driver mode also toggles the PID tuner every time — and the tuner prints with `ez::screen_print()`, which is LLEMU. If you followed the old Step 3b and called `lv_obj_clean(lv_scr_act())`, LLEMU's objects were freed at boot and that print writes into freed memory: a **deterministic data abort the first time you arm driver mode**.
+
+Step 3b above no longer destroys them, which removes the crash. The button collision is still worth fixing so the tuner does not open every time you arm driver mode.
 
   Require X on its own:
 
@@ -403,7 +418,7 @@ void ez_screen_task()            { ... }   // delete
 pros::Task ezScreenTask(ez_screen_task);   // delete — this one matters most
 ```
 
-`ez_screen_task()` draws to the brain with `ez::screen_print()`, which is **LLEMU**. Step 3b wipes LLEMU with `lv_obj_clean()` and hands the display to the LVGL engine.
+`ez_screen_task()` draws to the brain with `ez::screen_print()`, which is **LLEMU**. Step 3b leaves LLEMU's objects intact but loads a screen of its own, so LLEMU is still alive underneath and simply not visible.
 
 `ezScreenTask` is a **global**, so it starts before `initialize()` even runs — and it queries an auton selector that no longer gets initialized.
 
@@ -422,7 +437,8 @@ Leaving these in means an LLEMU task and the LVGL engine both driving one screen
 | Drive dead, IMU never calibrates, controller rumbles `---` | `chassis.initialize()` left commented out | Uncomment it — Step 3b |
 | Autonomous does nothing, no error shown | `autonomous()` still calls `selected_auton_call()` | Complete Step 3d |
 | Controller screen flickers between two things | Your code calls `master.set_text()` directly | Use `CtrlLabel()` — Step 3c |
-| Data abort the moment you arm driver mode | UP+X also toggles EZ-Template's PID tuner, which calls `pros::lcd::shutdown()` under the running UI | Gate the tuner on `!master.get_digital(DIGITAL_UP)`, or move the driver-mode combo off X — Step 3c |
+| Data abort the moment you arm driver mode, or the first time anything prints to the brain | `lv_obj_clean(lv_scr_act())` in `initialize()` freed the objects `pros::lcd::initialize()` had just built, while LLEMU kept pointing at them | Do not clean that screen — put your spinner on a screen of its own, Step 3b |
+| Data abort pressing X | UP+X also toggles EZ-Template's PID tuner, which prints through LLEMU | Fix Step 3b as above, and gate the tuner on `!master.get_digital(DIGITAL_UP)` — Step 3c |
 | UI frozen while autonomous runs | Expected — `autonomous()` blocks the opcontrol loop, so `handle_ctrl_input()` cannot tick | Not a bug. The screen comes back when the routine finishes |
 | UI frozen and never recovers after the auton test combo | Both trigger buttons read with `get_digital()`, so autonomous re-fires the moment it returns | Use `get_digital_new_press()` on one of them — Step 3c |
 | Driver mode toggles by accident mid-match | Hold time too short for your button pair | Raise `DRIVER_MODE_HOLD_MS`, or pick a different pair — see Driver Mode |
