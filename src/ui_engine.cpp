@@ -6,6 +6,7 @@
 static pros::Mutex* _mutex          = nullptr;
 static int          _selected_auton = -1;   // set by ButtonAdd(auton_idx) or _on_auton_btn
 static bool         _building       = true; // true during build_screens() — background tasks skip LVGL calls
+static bool         _paused         = false;// true while EnginePause() has handed the display to someone else
 static uint32_t     _build_last_yield = 0;
 
 // Drive LVGL directly every 15ms during build — lcd::shutdown() deleted the
@@ -570,7 +571,7 @@ static bool     _live_task_started         = false;
 // Background task — checks each live label and calls its getter when due.
 static void _live_label_task(void*) {
   while (true) {
-    if (_building) { pros::delay(20); continue; }
+    if (_building || _paused) { pros::delay(20); continue; }
     uint32_t now = pros::millis();
     for (int i = 0; i < _live_lbl_count; i++) {
       _LiveLbl& ll = _live_lbls[i];
@@ -624,6 +625,17 @@ static pros::Controller _ctrl(pros::E_CONTROLLER_MASTER);
 
 static char _ctrl_text[3][20]  = {};   // text for each row (%-19s padded)
 static bool _ctrl_active[3]    = {};   // whether row has content to display
+
+// A row driven by a getter instead of fixed text.  CtrlLive() registers one
+// here; the controller task re-reads it on its own interval.  Writing static
+// text to a row with CtrlLabel()/CtrlLabelFmt() cancels its getter, which is
+// the behaviour the header documents.
+struct _CtrlLiveSpec {
+  const char* (*getter)();
+  int      interval_ms;
+  uint32_t last_ms;
+};
+static _CtrlLiveSpec _ctrl_live[3] = {};
 static bool _ctrl_dirty        = false;
 static bool _ctrl_task_started = false;
 static uint32_t _ctrl_last_send = 0;
@@ -653,8 +665,26 @@ static bool      _driver_mode_active = false;
 
 static void _ctrl_task(void*) {
   while (true) {
-    if (_building) { pros::delay(50); continue; }
+    if (_building || _paused) { pros::delay(50); continue; }
     uint32_t now = pros::millis();
+    // Re-read any live rows first, so a change is picked up in the same pass
+    // that sends it rather than waiting for the next one.
+    for (int row = 0; row < 3; row++) {
+      _CtrlLiveSpec& ls = _ctrl_live[row];
+      if (!ls.getter) continue;
+      if (now - ls.last_ms < (uint32_t)ls.interval_ms) continue;
+      ls.last_ms = now;
+      const char* text = ls.getter();
+      if (!text) continue;
+      char padded[20];
+      snprintf(padded, sizeof(padded), "%-19s", text);
+      if (strncmp(padded, _ctrl_text[row], sizeof(padded)) != 0) {
+        strncpy(_ctrl_text[row], padded, sizeof(_ctrl_text[row]) - 1);
+        _ctrl_text[row][sizeof(_ctrl_text[row]) - 1] = '\0';
+        _ctrl_dirty = true;   // only resend when the text actually changed
+      }
+    }
+
     if (_ctrl_dirty || now - _ctrl_last_send >= _CTRL_REFRESH_MS) {
       _ctrl_dirty = false;
       _ctrl_send_all();
@@ -727,6 +757,7 @@ static void _start_ctrl_task() {
 // (clear + all rows) from the background task so every row arrives reliably.
 void CtrlLabel(int row, const char* text) {
   if (row < 0 || row > 2) return;
+  _ctrl_live[row].getter = nullptr;  // static text cancels any live getter
   snprintf(_ctrl_text[row], sizeof(_ctrl_text[row]), "%-19s", text ? text : "");
   _ctrl_active[row] = true;
   _ctrl_dirty = true;
@@ -741,6 +772,7 @@ void CtrlLabelFmt(int row, const char* fmt, ...) {
   va_start(args, fmt);
   vsnprintf(buf, sizeof(buf), fmt, args);
   va_end(args);
+  _ctrl_live[row].getter = nullptr;  // static text cancels any live getter
   snprintf(_ctrl_text[row], sizeof(_ctrl_text[row]), "%-19s", buf);
   _ctrl_active[row] = true;
   _ctrl_dirty = true;
@@ -750,19 +782,26 @@ void CtrlLabelFmt(int row, const char* fmt, ...) {
 // CtrlLive: kept for API compatibility — schedules a one-time write.
 void CtrlLive(int row, const char* (*getter)(), int interval_ms) {
   if (row < 0 || row > 2 || !getter) return;
+  if (interval_ms < 50) interval_ms = 50;   // the controller link cannot go faster
   const char* text = getter();
   snprintf(_ctrl_text[row], sizeof(_ctrl_text[row]), "%-19s", text ? text : "");
   _ctrl_active[row] = true;
   _ctrl_dirty = true;
+  // Store the getter so the controller task keeps re-reading it.  Without this
+  // the row shows whatever the first call returned, for ever.
+  _ctrl_live[row].getter      = getter;
+  _ctrl_live[row].interval_ms = interval_ms;
+  _ctrl_live[row].last_ms     = pros::millis();
   _start_ctrl_task();
 }
 
 // Clear one row (or all rows if row == -1).
 void CtrlClear(int row) {
   if (row == -1) {
-    for (int i = 0; i < 3; i++) { _ctrl_active[i] = false; }
+    for (int i = 0; i < 3; i++) { _ctrl_active[i] = false; _ctrl_live[i].getter = nullptr; }
   } else if (row >= 0 && row <= 2) {
     _ctrl_active[row] = false;
+    _ctrl_live[row].getter = nullptr;
   }
   _ctrl_dirty = true;
 }
@@ -795,7 +834,7 @@ static bool      _blink_task_started          = false;
 
 static void _blink_task(void*) {
   while (true) {
-    if (_building) { pros::delay(20); continue; }
+    if (_building || _paused) { pros::delay(20); continue; }
     uint32_t now = pros::millis();
     for (int i = 0; i < _blink_lbl_count; i++) {
       _BlinkLbl& bl = _blink_lbls[i];
@@ -882,9 +921,30 @@ static _PopupLiveLblSpec _popup_live_specs[_MAX_POPUP_LIVE] = {};
 static int               _popup_live_count        = 0;
 static bool              _popup_live_task_started = false;
 
+// A live CANVAS is the same idea as a live label, but the engine only supplies
+// the container and the redraw tick - what goes inside is entirely the caller's.
+// Used for things the engine has no widget for, e.g. plotting AI Vision
+// detections.  The draw callback owns its children; it is handed the same
+// container every tick until the popup closes, and a NEW one next time it opens,
+// so compare the pointer to know when to rebuild.
+#define _MAX_POPUP_CANVAS 4
+
+struct _PopupCanvasSpec {
+  char      popup_name[32];
+  int       x, y, w, h;
+  void      (*draw)(lv_obj_t* canvas);
+  int       interval_ms;
+  lv_obj_t* obj;       // valid only while the popup is open
+  uint32_t  last_ms;
+  bool      active;
+};
+
+static _PopupCanvasSpec _popup_canvas_specs[_MAX_POPUP_CANVAS] = {};
+static int              _popup_canvas_count = 0;
+
 static void _popup_live_task(void*) {
   while (true) {
-    if (_building) { pros::delay(20); continue; }
+    if (_building || _paused) { pros::delay(20); continue; }
     uint32_t now = pros::millis();
     for (int i = 0; i < _popup_live_count; i++) {
       _PopupLiveLblSpec& s = _popup_live_specs[i];
@@ -901,7 +961,40 @@ static void _popup_live_task(void*) {
       }
       _mutex->give();
     }
+
+    for (int i = 0; i < _popup_canvas_count; i++) {
+      _PopupCanvasSpec& c = _popup_canvas_specs[i];
+      if (!c.active) continue;
+      if (now - c.last_ms < (uint32_t)c.interval_ms) continue;
+      c.last_ms = now;
+      // Same locking rule as live labels: hold the mutex across the null check
+      // and the draw, so the popup cannot be deleted underneath the callback.
+      if (!_mutex || !_mutex->take(10)) continue;
+      lv_obj_t* obj = c.obj;
+      if (obj && c.active && c.draw) c.draw(obj);
+      _mutex->give();
+    }
+
     pros::delay(25);
+  }
+}
+
+void PopupCanvasAdd(const char* popup_name,
+                    int x, int y, int w, int h,
+                    void (*draw)(lv_obj_t* canvas),
+                    int interval_ms) {
+  if (_popup_canvas_count >= _MAX_POPUP_CANVAS || draw == nullptr) return;
+  _PopupCanvasSpec& c = _popup_canvas_specs[_popup_canvas_count++];
+  strncpy(c.popup_name, popup_name, 31); c.popup_name[31] = '\0';
+  c.x = x; c.y = y; c.w = w; c.h = h;
+  c.draw        = draw;
+  c.interval_ms = interval_ms;
+  c.obj         = nullptr;
+  c.active      = false;
+
+  if (!_popup_live_task_started) {
+    static pros::Task task(_popup_live_task, nullptr, "Popup Live");
+    _popup_live_task_started = true;
   }
 }
 
@@ -1031,6 +1124,12 @@ static void _close_active_popup() {
         _popup_live_specs[i].obj   = nullptr;
       }
     }
+    for (int i = 0; i < _popup_canvas_count; i++) {
+      if (strncmp(_popup_canvas_specs[i].popup_name, _active_popup->name, 31) == 0) {
+        _popup_canvas_specs[i].active = false;
+        _popup_canvas_specs[i].obj    = nullptr;
+      }
+    }
     _mutex->give();
   }
   lv_obj_del(_active_popup->widget);
@@ -1112,6 +1211,20 @@ static void _open_popup(const char* name) {
     s.obj     = CreateLabel(pd->widget, s.x, s.y, init ? init : "", s.font_size, s.color);
     s.last_ms = pros::millis();
     s.active  = true;
+  }
+
+  // Activate live canvases registered for this popup
+  for (int i = 0; i < _popup_canvas_count; i++) {
+    _PopupCanvasSpec& c = _popup_canvas_specs[i];
+    if (strncmp(c.popup_name, name, 31) != 0) continue;
+    lv_obj_t* box = lv_obj_create(pd->widget);
+    lv_obj_remove_style_all(box);
+    lv_obj_set_pos(box, c.x, c.y);
+    lv_obj_set_size(box, c.w, c.h);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    c.obj     = box;
+    c.last_ms = 0;       // draw on the very next tick, no wait
+    c.active  = true;
   }
 
   _active_popup = pd;
@@ -1317,7 +1430,7 @@ static bool     _live_bar_task_started     = false;
 
 static void _live_bar_task(void*) {
   while (true) {
-    if (_building) { pros::delay(20); continue; }
+    if (_building || _paused) { pros::delay(20); continue; }
     uint32_t now = pros::millis();
     for (int i = 0; i < _live_bar_count; i++) {
       _LiveBar& b = _live_bars[i];
@@ -1510,7 +1623,7 @@ static bool     _live_dot_task_started     = false;
 
 static void _live_dot_task(void*) {
   while (true) {
-    if (_building) { pros::delay(20); continue; }
+    if (_building || _paused) { pros::delay(20); continue; }
     uint32_t now = pros::millis();
     for (int i = 0; i < _live_dot_count; i++) {
       _LiveDot& d = _live_dots[i];
@@ -1709,7 +1822,7 @@ void SliderAdd(const char* page,
 
 static void _countdown_task(void*) {
   while (true) {
-    if (_building) { pros::delay(20); continue; }
+    if (_building || _paused) { pros::delay(20); continue; }
     uint32_t now = pros::millis();
     for (int i = 0; i < _countdown_count; i++) {
       _CountdownRec& c = _countdowns[i];
@@ -2060,6 +2173,51 @@ static lv_obj_t* _prev_screen    = nullptr;
 bool DriverModeActive() {
   return _driver_mode_active;
 }
+
+// ── Handing the display to another library ────────────────────────────────────
+// EZ-Template's PID tuner (and anything else built on LLEMU) calls
+// pros::lcd::shutdown() and then draws its own display.  If the engine's seven
+// background tasks keep writing LVGL objects underneath that, the brain data
+// aborts.  EnginePause() stops them and parks a throwaway screen so the other
+// library builds on that instead of on one of ours; EngineResume() puts ours
+// back.  Always pair them.
+static lv_obj_t* _pause_screen = nullptr;
+static lv_obj_t* _pause_prev   = nullptr;
+
+void EnginePause(lv_obj_t* handoff) {
+  if (_paused) return;
+  // Order matters: stop the tasks FIRST, then wait out whichever one is already
+  // inside the mutex, and only then touch the screen.  Swapping screens while a
+  // task is mid-write is the exact race this exists to prevent.
+  _paused = true;
+  if (_mutex && _mutex->take(200)) _mutex->give();
+
+  _pause_prev = lv_scr_act();
+  if (!_pause_screen) {
+    _pause_screen = lv_obj_create(nullptr);
+    lv_obj_remove_style_all(_pause_screen);
+    // remove_style_all() strips width and height - put them back before
+    // lv_scr_load() ever sees this screen.
+    lv_obj_set_size(_pause_screen, LV_HOR_RES, LV_VER_RES);
+    lv_obj_set_pos(_pause_screen, 0, 0);
+    lv_obj_set_style_bg_color(_pause_screen, lv_color_hex(UI_DARK_BG), 0);
+    lv_obj_set_style_bg_opa(_pause_screen, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(_pause_screen, LV_OBJ_FLAG_SCROLLABLE);
+  }
+  // Hand over to the caller's screen if it gave us one (LLEMU's, for the PID
+  // tuner, so its output is visible), otherwise park our own blank one.
+  lv_scr_load(handoff ? handoff : _pause_screen);
+  lv_task_handler();  // make the swap take effect before we return
+}
+
+void EngineResume() {
+  if (!_paused) return;
+  if (_pause_prev) lv_scr_load(_pause_prev);
+  lv_obj_invalidate(lv_scr_act());
+  _paused = false;  // last, so no task draws until our screen is back up
+}
+
+bool EnginePaused() { return _paused; }
 
 void EngineDriverMode(bool active) {
   // Everything below creates LVGL objects and swaps screens from the CALLER's

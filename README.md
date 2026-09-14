@@ -656,7 +656,7 @@ The full function reference is at the top of `src/user_screen.cpp`. Quick summar
 
 **Interactive** — `ToggleAdd` `SliderAdd` `GridAdd`
 
-**Popups** — `PopupAdd` `PopupLabelAdd`
+**Popups** — `PopupAdd` `PopupLabelAdd` `PopupCanvasAdd`
 
 **Timers** — `CountdownAdd` `CountdownStart` `CountdownStop` `CountdownRemaining`
 
@@ -665,6 +665,8 @@ The full function reference is at the top of `src/user_screen.cpp`. Quick summar
 **Spinner** — `SpinnerAdd`
 
 **Controller** — `CtrlLabel` `CtrlLabelFmt` `CtrlLive` `CtrlClear` `CtrlFlush` `CtrlRumble`
+
+**Display hand-off** — `EnginePause` `EngineResume` `EnginePaused`
 
 **Engine** — `EngineDriverMode` `DriverModeActive` `ForceSelectAuton`
 
