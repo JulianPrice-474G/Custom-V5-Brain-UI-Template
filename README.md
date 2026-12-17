@@ -6,7 +6,18 @@ A drop-in brain screen UI engine for EZ-Template and PROS projects. Build profes
 
 - [PROS](https://pros.cs.purdue.edu/) 4.x
 - [EZ-Template](https://ez-robotics.github.io/EZ-Template/) 3.x **or** [LemLib](https://github.com/LemLib/LemLib) 0.5.x — using LemLib? Read [Using LemLib instead of EZ-Template](#using-lemlib-instead-of-ez-template) first: two small extra edits, and it replaces Steps 3b–3e
-- `liblvgl` template installed (included with PROS 4)
+- `liblvgl` **8.3.x** (the engine is written for LVGL 8)
+
+> **New PROS projects now come with liblvgl 9.2, and the engine does not build on
+> it** — you get dozens of errors like `'lv_task_handler' was not declared in this
+> scope` or `'lv_btn_create' was not declared`. Check `project.pros`: if it lists
+> `liblvgl` version `9.x`, open the PROS terminal in your project and run:
+>
+> ```bash
+> pros c apply liblvgl@8.3.9
+> ```
+>
+> That swaps it for 8.3.9 in place. Nothing else in your project changes.
 
 
 ## Editor Setup — Parameter Labels (Recommended)
@@ -435,8 +446,10 @@ The engine (`ui_engine.cpp` / `ui_engine.hpp`) only uses PROS and LVGL, so it
 runs on LemLib unchanged. `user_screen.cpp` needs one line changed, and your
 project needs a controller called `master` (L1 and L2 below).
 
-Tested by building a fresh LemLib project with these steps: PROS 4.2.2,
-liblvgl 8.3.9, LemLib 0.5.6.
+Tested by building a brand-new LemLib project — LemLib's own example
+`main.cpp`, then every step below exactly as written, then the competition
+selector switch-over (Steps A and B): kernel 4.2.3, liblvgl 8.3.9 (see
+Prerequisites — a new project starts on 9.2), LemLib 0.5.6.
 
 **Do Steps 1, 2 and 3a as written above, plus L1 and L2.** Then do L3b–L3e in
 place of Steps 3b–3e. `chassis` and `imu` below are the names from LemLib's
@@ -496,11 +509,12 @@ Paste the Step 3b version, then make two changes:
   // ─────────────────────────────────────────────────────────────────────────────
 ```
 
-**Delete LemLib's screen task.** LemLib's example `initialize()` starts a
-`pros::Task` that prints the pose with `pros::lcd::print()`. That is LLEMU, and
-it fights the engine for the display, the same as EZ-Template's screen task in
-Step 3e. Delete the whole task. To see the pose, show it on the controller with
-`CtrlLive()` or on a brain page instead.
+**Do not carry over LemLib's screen task.** LemLib's example `initialize()`
+starts a `pros::Task` (`screenTask`) that prints the pose with
+`pros::lcd::print()`. Replacing the whole body with the Step 3b version removes
+it — do not paste it back in. It draws through LLEMU and fights the engine for
+the display, the same as EZ-Template's screen task in Step 3e. To see the pose,
+show it on the controller with `CtrlLive()` or on a brain page instead.
 
 Keep `pros::lcd::initialize()` at the top, the same as Step 3b.
 
@@ -532,8 +546,8 @@ DOWN+B trigger from Step 3c do not exist** here. Everything else in Step 3c stil
 applies — in particular, never call `master.set_text()` or `master.print()`.
 
 **Testing autons without a competition switch.** LemLib has no built-in combo
-for this. Add the hold-to-run combo from Step 3c inside the loop, with three
-changes:
+for this. Add the hold-to-run combo from Step 3c inside the loop, just above
+`pros::delay(10);`, with three changes:
 
 - `ez::util::DELAY_TIME` becomes `10` (the loop's delay).
 - Add the competition check yourself — EZ-Template's `ez_template_extras()` had
@@ -611,15 +625,19 @@ the only thing that has to go.
 | `Included header api.hpp is not used directly` | clangd IncludeCleaner vs PROS umbrella headers | Copy `.clangd` to your project root. **Do not take the quick-fix** — it deletes an include the build needs |
 | Duplicated or contradictory errors | clangd and Microsoft C/C++ both running | Set `"C_Cpp.intelliSenseEngine": "disabled"` |
 | Errors in the editor but `pros make` succeeds | Stale IntelliSense cache | Reload the VS Code window. Trust the compiler, not the squiggles |
-| Brain screen blank, frozen, or flickering | `ez_screen_task` still running | Complete Step 3e |
-| Drive dead, IMU never calibrates, controller rumbles `---` | `chassis.initialize()` left commented out | Uncomment it — Step 3b |
+| Brain screen blank, frozen, or flickering | `ez_screen_task` (EZ-Template) or `screenTask` (LemLib) still running | Complete Step 3e, or L3b on LemLib |
+| Drive dead, IMU never calibrates, controller rumbles `---` | `chassis.initialize()` (EZ-Template) or `chassis.calibrate()` (LemLib) missing | Put it back in the chassis slot — Step 3b / L3b |
 | Autonomous does nothing, no error shown | `autonomous()` still calls `selected_auton_call()` | Complete Step 3d |
 | Controller screen flickers between two things | Your code calls `master.set_text()` directly | Use `CtrlLabel()` — Step 3c |
 | Data abort the moment you arm driver mode, or the first time anything prints to the brain | `lv_obj_clean(lv_scr_act())` in `initialize()` freed the objects `pros::lcd::initialize()` had just built, while LLEMU kept pointing at them | Do not clean that screen — put your spinner on a screen of its own, Step 3b |
 | Data abort pressing X | UP+X also toggles EZ-Template's PID tuner, which prints through LLEMU | Fix Step 3b as above, and gate the tuner on `!master.get_digital(DIGITAL_UP)` — Step 3c |
 | UI frozen while autonomous runs | Expected — `autonomous()` blocks the opcontrol loop, so `handle_ctrl_input()` cannot tick | Not a bug. The screen comes back when the routine finishes |
-| UI frozen and never recovers after the auton test combo | Both trigger buttons read with `get_digital()`, so autonomous re-fires the moment it returns | Use `get_digital_new_press()` on one of them — Step 3c |
+| UI frozen and never recovers after the auton test combo | Both trigger buttons read with `get_digital()` and no hold timer, so autonomous re-fires the moment it returns | Time the hold and fire once, as in the Step 3c snippet — not `get_digital_new_press()`, which the menu consumes first |
 | Driver mode toggles by accident mid-match | Hold time too short for your button pair | Raise `DRIVER_MODE_HOLD_MS`, or pick a different pair — see Driver Mode |
+| Dozens of errors in `ui_engine.cpp` like `'lv_task_handler' was not declared` | Project is on liblvgl 9.x | `pros c apply liblvgl@8.3.9` — Prerequisites |
+| `'master' was not declared in this scope` (LemLib) | LemLib does not declare `master` | L2 |
+| `'ez' has not been declared` in `user_screen.cpp` (LemLib) | The one EZ-Template line in `user_screen.cpp` | L1 |
+| Robot keeps driving or fights the sticks after the LemLib auton test combo | `autonomous()` returned while a LemLib motion was still running | `chassis.waitUntilDone()` after `autonomous()` — L3c |
 | A motor never spins | Two `pros::Motor` objects share one port; the later `.move()` each tick wins | Audit your port constants for duplicates |
 
 
@@ -691,7 +709,7 @@ If you rename your routes, update the `names[]` arrays in **both**
 
 **In `autonomous()`** — fill in the switch statement from Step 3d with your real routines. The number in each `case` must match the `auton_idx` you gave that button in `build_screens()`.
 
-Assuming you completed Steps 3a–3e, nothing else in `main.cpp` needs to change.
+Assuming you completed Steps 3a–3e (on LemLib: L1, L2, 3a and L3b–L3e), nothing else in `main.cpp` needs to change.
 
 
 ## Controller Navigation
@@ -777,7 +795,7 @@ if (DriverModeActive()) {
 Use `move(0)` in the `else` rather than skipping — a motor holds its last command,
 so leaving it out means whatever was running keeps running.
 
-Leave `chassis.opcontrol_arcade_standard()` **outside** the gate. You still want to
+Leave `chassis.opcontrol_arcade_standard()` (or `chassis.arcade()` on LemLib) **outside** the gate. You still want to
 drive the robot around while setting up.
 
 > **The UI freezes while autonomous runs.** `autonomous()` is called straight from
