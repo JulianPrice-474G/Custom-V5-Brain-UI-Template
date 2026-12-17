@@ -5,7 +5,7 @@ A drop-in brain screen UI engine for EZ-Template and PROS projects. Build profes
 ## Prerequisites
 
 - [PROS](https://pros.cs.purdue.edu/) 4.x
-- [EZ-Template](https://ez-robotics.github.io/EZ-Template/) 3.x **or** [LemLib](https://github.com/LemLib/LemLib) 0.5.x — using LemLib? Do Steps 1–3a as written, then follow [Using LemLib instead of EZ-Template](#using-lemlib-instead-of-ez-template) in place of Steps 3b–3e
+- [EZ-Template](https://ez-robotics.github.io/EZ-Template/) 3.x **or** [LemLib](https://github.com/LemLib/LemLib) 0.5.x — using LemLib? Read [Using LemLib instead of EZ-Template](#using-lemlib-instead-of-ez-template) first: two small extra edits, and it replaces Steps 3b–3e
 - `liblvgl` template installed (included with PROS 4)
 
 
@@ -165,9 +165,9 @@ extern const char* ctrl_battery_text();
 
 ### Step 3 — Edit `src/main.cpp`
 
-> **LemLib project?** Do Step 3a below, then skip to
-> [Using LemLib instead of EZ-Template](#using-lemlib-instead-of-ez-template)
-> for 3b–3e.
+> **LemLib project?** Make sure you did L1 and L2 from
+> [Using LemLib instead of EZ-Template](#using-lemlib-instead-of-ez-template),
+> do Step 3a below, then use that section for 3b–3e.
 
 #### 3a — Add the include and forward declarations near the top
 
@@ -431,15 +431,55 @@ Leaving these in means an LLEMU task and the LVGL engine both driving one screen
 
 ## Using LemLib instead of EZ-Template
 
-The engine only uses PROS and LVGL, so it runs on LemLib **without a single
-change** to `ui_engine.cpp`, `ui_engine.hpp` or `user_screen.cpp`. Only your
-`main.cpp` is different.
+The engine (`ui_engine.cpp` / `ui_engine.hpp`) only uses PROS and LVGL, so it
+runs on LemLib unchanged. `user_screen.cpp` needs one line changed, and your
+project needs a controller called `master` (L1 and L2 below).
 
-Tested with PROS 4.2.2, liblvgl 8.3.9 and LemLib 0.5.6.
+Tested by building a fresh LemLib project with these steps: PROS 4.2.2,
+liblvgl 8.3.9, LemLib 0.5.6.
 
-**Steps 1, 2 and 3a are the same.** Do them as written above, then do these in
-place of Steps 3b–3e. The names `chassis`, `imu` and `master` below are the ones
-from LemLib's example project — use whatever yours are called.
+**Do Steps 1, 2 and 3a as written above, plus L1 and L2.** Then do L3b–L3e in
+place of Steps 3b–3e. `chassis` and `imu` below are the names from LemLib's
+example project — use whatever yours are called.
+
+### L1 — `user_screen.cpp`: remove the one EZ-Template reference
+
+In `handle_ctrl_input()` (around line 315), change:
+
+```cpp
+    held_ms += ez::util::DELAY_TIME;   // handle_ctrl_input() runs once per opcontrol tick
+```
+
+to your opcontrol loop's delay, `10` in the code below:
+
+```cpp
+    held_ms += 10;   // handle_ctrl_input() runs once per opcontrol tick
+```
+
+Without this you get `'ez' has not been declared`.
+
+### L2 — name your controller `master`
+
+`user_screen.cpp` reads the controller as `master`. EZ-Template declares
+`master` for you; LemLib does not, and LemLib's example project calls it
+`controller` instead. Without this you get `'master' was not declared in this
+scope`.
+
+In `main.cpp`, rename it — and change every `controller.` in the file to
+`master.`:
+
+```cpp
+pros::Controller master(pros::E_CONTROLLER_MASTER);
+```
+
+In `include/main.h`, add one line next to the two from Step 2:
+
+```cpp
+// Defined in src/user_screen.cpp
+extern const char* battery_text();
+extern const char* ctrl_battery_text();
+extern pros::Controller master;   // defined in src/main.cpp
+```
 
 ### L3b — `initialize()`
 
