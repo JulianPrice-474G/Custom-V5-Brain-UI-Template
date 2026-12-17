@@ -444,7 +444,7 @@ example project — use whatever yours are called.
 
 ### L1 — `user_screen.cpp`: remove the one EZ-Template reference
 
-In `handle_ctrl_input()` (around line 315), change:
+In `_driver_mode_combo_fired()` (around line 315), change:
 
 ```cpp
     held_ms += ez::util::DELAY_TIME;   // handle_ctrl_input() runs once per opcontrol tick
