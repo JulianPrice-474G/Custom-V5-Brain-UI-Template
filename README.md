@@ -5,7 +5,7 @@ A drop-in brain screen UI engine for EZ-Template and PROS projects. Build profes
 ## Prerequisites
 
 - [PROS](https://pros.cs.purdue.edu/) 4.x
-- [EZ-Template](https://ez-robotics.github.io/EZ-Template/) 3.x
+- [EZ-Template](https://ez-robotics.github.io/EZ-Template/) 3.x **or** [LemLib](https://github.com/LemLib/LemLib) 0.5.x — using LemLib? Do Steps 1–3a as written, then follow [Using LemLib instead of EZ-Template](#using-lemlib-instead-of-ez-template) in place of Steps 3b–3e
 - `liblvgl` template installed (included with PROS 4)
 
 
@@ -164,6 +164,10 @@ extern const char* ctrl_battery_text();
 > Each `.cpp` that uses the engine includes `"ui_engine.hpp"` directly instead. `main.cpp` does this in Step 3a; `ui_engine.cpp` and `user_screen.cpp` already do it.
 
 ### Step 3 — Edit `src/main.cpp`
+
+> **LemLib project?** Do Step 3a below, then skip to
+> [Using LemLib instead of EZ-Template](#using-lemlib-instead-of-ez-template)
+> for 3b–3e.
 
 #### 3a — Add the include and forward declarations near the top
 
@@ -424,6 +428,140 @@ pros::Task ezScreenTask(ez_screen_task);   // delete — this one matters most
 
 Leaving these in means an LLEMU task and the LVGL engine both driving one screen.
 
+
+## Using LemLib instead of EZ-Template
+
+The engine only uses PROS and LVGL, so it runs on LemLib **without a single
+change** to `ui_engine.cpp`, `ui_engine.hpp` or `user_screen.cpp`. Only your
+`main.cpp` is different.
+
+Tested with PROS 4.2.2, liblvgl 8.3.9 and LemLib 0.5.6.
+
+**Steps 1, 2 and 3a are the same.** Do them as written above, then do these in
+place of Steps 3b–3e. The names `chassis`, `imu` and `master` below are the ones
+from LemLib's example project — use whatever yours are called.
+
+### L3b — `initialize()`
+
+Paste the Step 3b version, then make two changes:
+
+1. **Delete** `chassis.opcontrol_curve_buttons_toggle(false);` — that is
+   EZ-Template's; LemLib has no such buttons.
+2. **Replace the chassis slot** with LemLib's calibration:
+
+```cpp
+  // ── Your chassis setup — replace with your own, but do not delete ────────────
+  chassis.calibrate();   // IMU + tracking wheels; the spinner stays up meanwhile
+  master.rumble(imu.is_calibrating() || !imu.is_installed() ? "---" : ".");
+  // ─────────────────────────────────────────────────────────────────────────────
+```
+
+**Delete LemLib's screen task.** LemLib's example `initialize()` starts a
+`pros::Task` that prints the pose with `pros::lcd::print()`. That is LLEMU, and
+it fights the engine for the display, the same as EZ-Template's screen task in
+Step 3e. Delete the whole task. To see the pose, show it on the controller with
+`CtrlLive()` or on a brain page instead.
+
+Keep `pros::lcd::initialize()` at the top, the same as Step 3b.
+
+### L3c — `opcontrol()`
+
+```cpp
+void opcontrol() {
+  chassis.setBrakeMode(MOTOR_BRAKE_COAST);
+  static bool ctrl_flushed = false;
+
+  while (true) {
+    handle_ctrl_input();
+    if (!ctrl_flushed) { ctrl_flushed = true; CtrlFlush(); }
+
+    // Split arcade: left stick forward/back, right stick turns.
+    chassis.arcade(master.get_analog(ANALOG_LEFT_Y), master.get_analog(ANALOG_RIGHT_X));
+
+    // ── Add your subsystem controls here ──────────────────────────────────
+    // if (master.get_digital(DIGITAL_R1)) intake.move(127);
+    // else                               intake.move(0);
+
+    pros::delay(10);
+  }
+}
+```
+
+There is no `ez_template_extras()`, so the **X / PID-tuner collision and the
+DOWN+B trigger from Step 3c do not exist** here. Everything else in Step 3c still
+applies — in particular, never call `master.set_text()` or `master.print()`.
+
+**Testing autons without a competition switch.** LemLib has no built-in combo
+for this. Add the hold-to-run combo from Step 3c inside the loop, with three
+changes:
+
+- `ez::util::DELAY_TIME` becomes `10` (the loop's delay).
+- Add the competition check yourself — EZ-Template's `ez_template_extras()` had
+  it built in.
+- Wait for the last motion to finish before driving again (see below).
+
+```cpp
+    // LEFT+B held 1 s: run the selected auton (testing, off a comp switch)
+    static const int AUTON_COMBO_HOLD_MS = 1000;
+    static int  auton_combo_ms    = 0;
+    static bool auton_combo_fired = false;
+    bool auton_combo_pressed = false;
+
+    if (master.get_digital(DIGITAL_B) && master.get_digital(DIGITAL_LEFT)) {
+      auton_combo_ms += 10;   // one tick per opcontrol loop
+      if (auton_combo_ms >= AUTON_COMBO_HOLD_MS && !auton_combo_fired) {
+        auton_combo_fired   = true;
+        auton_combo_pressed = true;
+      }
+    } else {
+      auton_combo_ms    = 0;
+      auton_combo_fired = false;
+    }
+
+    if (!pros::competition::is_connected() && !DriverModeActive() && auton_combo_pressed) {
+      master.rumble("-");
+      autonomous();
+      chassis.waitUntilDone();                    // LemLib motions are async
+      chassis.setBrakeMode(MOTOR_BRAKE_COAST);    // autonomous() set HOLD
+    }
+```
+
+**Why `chassis.waitUntilDone()`:** LemLib motions are asynchronous — each call
+returns at once and the motion runs in the background. `autonomous()` can
+therefore return while its last motion is still driving. Without the wait, the
+loop's `chassis.arcade()` and that motion both write to the drive motors at the
+same time.
+
+### L3d — `autonomous()`
+
+```cpp
+void autonomous() {
+  chassis.setPose(0, 0, 0);   // or the start position of the selected route
+  chassis.setBrakeMode(MOTOR_BRAKE_HOLD);
+
+  // The number in each case must match the auton_idx you gave that
+  // ButtonAdd in build_screens().
+  switch (get_selected_auton()) {
+    case 0: /* your_first_auton();  */ break;
+    case 1: /* your_second_auton(); */ break;
+    case 2: /* your_skills();       */ break;
+    default:                           break;   // nothing selected yet
+  }
+}
+```
+
+Delete the example motions in LemLib's stock `autonomous()` — the selector
+replaces them. Unlike EZ-Template, LemLib ships no example routines that exist
+in every project, so the cases start empty. Fill them with your own functions.
+
+Inside your routines, remember the motions are async: call
+`chassis.waitUntilDone()` before anything that is not a motion (a piston, an
+intake, a lift), or it fires while the robot is still moving.
+
+### L3e — nothing else to delete
+
+LemLib does not draw to the brain screen by itself. The screen task in L3b is
+the only thing that has to go.
 
 ## Troubleshooting
 
