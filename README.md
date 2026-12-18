@@ -1,6 +1,6 @@
-# EZ-Template Brain UI
+# Custom V5 Brain UI
 
-A drop-in brain screen UI engine for EZ-Template and PROS projects. Build professional autonomous selectors, live sensor displays, popups, sliders, and match-ready driver mode screens using simple one line function calls for your VEX V5 brain — no LVGL knowledge or graphics experience required.
+**For EZ-Template and LemLib.** A drop-in brain screen UI engine for PROS projects. Build professional autonomous selectors, live sensor displays, popups, sliders, and match-ready driver mode screens using simple one line function calls for your VEX V5 brain — no LVGL knowledge or graphics experience required.
 
 ## Prerequisites
 
@@ -95,7 +95,7 @@ PROS uses umbrella headers: `main.h` exists to re-export PROS, EZ-Template, and 
 
 ### Files already in your project — edit these in place
 
-**This repo does not contain these.** They are your existing EZ-Template files.
+**This repo does not contain these.** They are your existing project files (EZ-Template or LemLib).
 Steps 2 and 3 below tell you exactly what to change in each one.
 
 | File | Your role | What changes |
@@ -887,4 +887,4 @@ The full function reference is at the top of `src/user_screen.cpp`. Quick summar
 
 ## License
 
-MIT License — free to use, modify, and distribute with attribution.
+MIT License — free to use, modify, and distribute with attribution. See [`LICENSE`](LICENSE).
