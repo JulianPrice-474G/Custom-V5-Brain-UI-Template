@@ -449,7 +449,9 @@ project needs a controller called `master` (L1 and L2 below).
 Tested by building a brand-new LemLib project — LemLib's own example
 `main.cpp`, then every step below exactly as written, then the competition
 selector switch-over (Steps A and B): kernel 4.2.3, liblvgl 8.3.9 (see
-Prerequisites — a new project starts on 9.2), LemLib 0.5.6.
+Prerequisites — a new project starts on 9.2), LemLib 0.5.6. Also run on a V5
+robot (kernel 4.2.2, liblvgl 8.3.9, LemLib 0.5.6): boot spinner, brain
+screen, controller menu and driver mode all working.
 
 **Do Steps 1, 2 and 3a as written above, plus L1 and L2.** Then do L3b–L3e in
 place of Steps 3b–3e. `chassis` and `imu` below are the names from LemLib's
